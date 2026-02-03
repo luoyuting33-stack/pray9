@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>祈福之境</title>
+    <link href="https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&display=swap" rel="stylesheet">
+    <style>
+        body, html { margin: 0; background: #000; overflow: hidden; font-family: 'Ma Shan Zheng', cursive, serif; touch-action: none; }
+        #canvas-3d { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10; }
+        #loading-ui { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #000; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 1000; color: #ffd700; }
+        #intro-layer { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: none; justify-content: center; align-items: center; z-index: 100; background: #000; }
+        #intro-text { font-size: 85px; color: #ffd700; text-shadow: 0 0 35px #ffd700; letter-spacing: 25px; cursor: pointer; }
+        
+        /* 祈愿交互 UI */
+        #wish-modal { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); display: none; justify-content: center; align-items: center; z-index: 2000; }
+        #wish-paper { 
+            width: 170px; height: 430px; background: #b22222; border: 2px solid #ffd700; padding: 20px; 
+            display: flex; flex-direction: column; align-items: center; box-shadow: 0 0 50px rgba(178,34,34,0.8);
+            position: relative; transition: all 0.8s ease-in-out;
+        }
+        #wish-input { width: 100%; height: 75%; background: transparent; border: none; color: #ffd700; font-size: 26px; writing-mode: vertical-rl; outline: none; resize: none; font-family: 'Ma Shan Zheng'; line-height: 1.6; }
+        #confirm-btn { margin-top: 15px; width: 100%; height: 55px; background: #ffd700; color: #b22222; border: none; font-size: 24px; font-weight: bold; font-family: 'Ma Shan Zheng'; border-radius: 4px; cursor: pointer; }
+        
+        /* 碎金文字容器 */
+        #success-container {
+            position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            z-index: 3000; pointer-events: none; text-align: center; display: none;
+        }
+        .gold-particle {
+            position: absolute; width: 4px; height: 4px; background: #ffd700;
+            border-radius: 50%; box-shadow: 0 0 5px #ffd700; pointer-events: none;
+        }
+        #success-text { font-size: 40px; color: #ffd700; text-shadow: 0 0 15px #ffd700; white-space: nowrap; }
+    </style>
+</head>
+<body>
+
+<div id="loading-ui">正在感应灵根...<div id="percent">0%</div></div>
+<div id="intro-layer"><div id="intro-text">祈福</div></div>
+
+<div id="wish-modal">
+    <div id="wish-paper" id="paper-box">
+        <textarea id="wish-input" maxlength="20" placeholder="在此书写心愿..."></textarea>
+        <button id="confirm-btn">挂上祈愿</button>
+    </div>
+</div>
+
+<div id="success-container">
+    <div id="success-text">祈福成功，如愿</div>
+</div>
+
+<div id="canvas-3d"></div>
+
+<script src="https://cdn.staticfile.org/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js"></script>
+<script src="https://cdn.staticfile.org/gsap/3.9.1/gsap.min.js"></script>
+
+<script>
+    let scene, camera, renderer, treeGroup, raycaster, mouse, wrapper, hitPoint = new THREE.Vector3();
+    let modelLoaded = false, ribbonMeshes = [], targetPoints = [];
+    let ambientParticles, particleData = [];
+
+    function init() {
+        scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.001);
+        camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 2500);
+        // 优化相机视野
+        camera.position.set(0, 95, 280); 
+        camera.lookAt(0, 90, 0); 
+
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.outputEncoding = THREE.sRGBEncoding;
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2.5));
+        document.getElementById('canvas-3d').appendChild(renderer.domElement);
+
+        raycaster = new THREE.Raycaster(); mouse = new THREE.Vector2();
+        scene.add(new THREE.AmbientLight(0xffffff, 4.5)); 
+        const light = new THREE.DirectionalLight(0xffffff, 2.5);
+        light.position.set(50, 150, 50);
+        scene.add(light);
+
+        loadModel();
+        animate();
+    }
+
+    function loadModel() {
+        const loader = new THREE.GLTFLoader();
+        const dracoLoader = new THREE.DRACOLoader();
+        dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.4.1/');
+        loader.setDRACOLoader(dracoLoader);
+
+        loader.load('./tree_model.glb', (gltf) => {
+            treeGroup = gltf.scene;
+            treeGroup.traverse(c => {
+                if(c.isMesh) {
+                    c.material.transparent = true; c.material.opacity = 0;
+                    // 调高 alphaTest 确保点击灵敏
+                    c.material.alphaTest = 0.35; 
+                    c.material.side = THREE.DoubleSide;
+                    if (c.material.color.r > 0.4 && c.material.color.g < 0.3) ribbonMeshes.push(c);
+                    const pos = c.geometry.attributes.position.array;
+                    for(let i=0; i<pos.length; i+=100) targetPoints.push(new THREE.Vector3(pos[i], pos[i+1], pos[i+2]).applyMatrix4(c.matrixWorld));
+                }
+            });
+            wrapper = new THREE.Group(); scene.add(wrapper); wrapper.add(treeGroup);
+            const box = new THREE.Box3().setFromObject(treeGroup);
+            const center = box.getCenter(new THREE.Vector3());
+            treeGroup.position.set(-center.x, -center.y, -center.z);
+            
+            wrapper.scale.setScalar(220 / (box.getSize(new THREE.Vector3()).y || 1));
+            // 抬高位置
+            wrapper.position.set(0, 75, 0); 
+            // 找回正面
+            wrapper.rotation.y = Math.PI; 
+            
+            wrapper.visible = false;
+            document.getElementById('loading-ui').style.display = 'none';
+            document.getElementById('intro-layer').style.display = 'flex';
+            modelLoaded = true;
+        }, (xhr) => {
+            document.getElementById('percent').innerText = Math.floor((xhr.loaded / xhr.total) * 100) + "%";
+        });
+    }
+
+    // 碎金散去效果
+    function spawnGoldDust() {
+        const container = document.getElementById('success-container');
+        const text = document.getElementById('success-text');
+        container.style.display = 'block';
+        gsap.fromTo(text, { opacity: 0, scale: 0.5 }, { opacity: 1, scale: 1, duration: 1.2, ease: "back.out" });
+
+        // 创建碎金粒子
+        setTimeout(() => {
+            for (let i = 0; i < 50; i++) {
+                const p = document.createElement('div');
+                p.className = 'gold-particle';
+                container.appendChild(p);
+                const angle = Math.random() * Math.PI * 2;
+                const dist = 50 + Math.random() * 150;
+                gsap.to(p, {
+                    x: Math.cos(angle) * dist,
+                    y: Math.sin(angle) * dist,
+                    opacity: 0,
+                    duration: 1.5 + Math.random(),
+                    ease: "power2.out",
+                    onComplete: () => p.remove()
+                });
+            }
+            gsap.to(text, { opacity: 0, scale: 1.5, duration: 1, onComplete: () => container.style.display = 'none' });
+        }, 2500);
+    }
+
+    // 点击交互
+    window.addEventListener('touchstart', (e) => {
+        if(!modelLoaded || !wrapper.visible || e.target.id === 'confirm-btn') return;
+        const touch = e.touches[0];
+        mouse.x = (touch.clientX / window.innerWidth) * 2 - 1;
+        mouse.y = -(touch.clientY / window.innerHeight) * 2 + 1;
+        raycaster.setFromCamera(mouse, camera);
+        const intersects = raycaster.intersectObjects(wrapper.children, true);
+        if(intersects.length > 0) {
+            hitPoint.copy(intersects[0].point); // 记录点击位置
+            document.getElementById('wish-modal').style.display = 'flex';
+        }
+    });
+
+    // 祈福逻辑：回归树上 + 碎金散去
+    document.getElementById('confirm-btn').onclick = () => {
+        const paper = document.getElementById('wish-paper');
+        // 模拟红条回归大树
+        gsap.to(paper, {
+            scale: 0.1,
+            opacity: 0,
+            duration: 0.8,
+            ease: "power2.inOut",
+            onComplete: () => {
+                document.getElementById('wish-modal').style.display = 'none';
+                paper.style.scale = "1"; paper.style.opacity = "1";
+                spawnGoldDust(); // 弹出碎金文字
+            }
+        });
+    };
+
+    // 开场汇聚动画
+    document.getElementById('intro-layer').onclick = function() {
+        if(!modelLoaded) return;
+        gsap.to(this, { opacity: 0, duration: 1, onComplete: () => this.style.display = 'none' });
+        const count = 15000;
+        const geo = new THREE.BufferGeometry();
+        const pos = new Float32Array(count * 3);
+        for(let i=0; i<count*3; i++) pos[i] = (Math.random()-0.5)*600;
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        const mat = new THREE.PointsMaterial({ color: 0xffff00, size: 1.2, transparent: true, blending: THREE.AdditiveBlending });
+        const p = new THREE.Points(geo, mat);
+        scene.add(p);
+        const cur = p.geometry.attributes.position.array;
+        for(let i=0; i<count; i++) {
+            const t = targetPoints[i % targetPoints.length];
+            gsap.to(cur, { duration: 4.5, delay: Math.random()*2, [i*3]: t.x, [i*3+1]: t.y, [i*3+2]: t.z, ease: "power2.inOut", onUpdate: () => p.geometry.attributes.position.needsUpdate = true });
+        }
+        setTimeout(() => {
+            wrapper.visible = true;
+            treeGroup.traverse(c => { if(c.isMesh) gsap.to(c.material, { opacity: 1, duration: 2.5 }); });
+            gsap.to(mat, { opacity: 0, duration: 2.5, onComplete: () => scene.remove(p) });
+            createAmbientParticles();
+        }, 4000);
+    };
+
+    function createAmbientParticles() {
+        const count = 1200;
+        const geo = new THREE.BufferGeometry();
+        const pos = new Float32Array(count * 3);
+        for(let i=0; i<count; i++) {
+            pos[i*3] = (Math.random() - 0.5) * 500;
+            pos[i*3+1] = Math.random() * 400;
+            pos[i*3+2] = (Math.random() - 0.5) * 500;
+            particleData.push({ speedY: 0.15 + Math.random() * 0.3, phase: Math.random() * Math.PI * 2, range: 0.5 + Math.random() * 1 });
+        }
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        const mat = new THREE.PointsMaterial({ color: 0xffd700, size: 2.5, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+        ambientParticles = new THREE.Points(geo, mat);
+        scene.add(ambientParticles);
+        gsap.to(mat, { opacity: 0.85, duration: 4 });
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+        const time = Date.now() * 0.001;
+        if(modelLoaded && wrapper.visible) {
+            ribbonMeshes.forEach((r, i) => { r.rotation.z = Math.sin(time*1.5+i)*0.1; });
+            wrapper.rotation.y += 0.0007;
+            if(ambientParticles) {
+                const pos = ambientParticles.geometry.attributes.position.array;
+                for(let i=0; i<particleData.length; i++) {
+                    const d = particleData[i];
+                    pos[i*3+1] += d.speedY; 
+                    pos[i*3] += Math.sin(time + d.phase) * d.range; 
+                    pos[i*3+2] += Math.cos(time + d.phase) * d.range;
+                    if(pos[i*3+1] > 400) pos[i*3+1] = 0;
+                }
+                ambientParticles.geometry.attributes.position.needsUpdate = true;
+            }
+        }
+        renderer.render(scene, camera);
+    }
+    init();
+</script>
+</body>
+</html>
